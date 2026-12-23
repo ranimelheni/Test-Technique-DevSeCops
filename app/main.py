@@ -1,4 +1,3 @@
-"""API minimale de devis d'assurance (démonstration uniquement)."""
 from enum import Enum
 
 from fastapi import FastAPI
