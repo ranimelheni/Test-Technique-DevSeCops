@@ -1,28 +1,71 @@
 name: DevSecOps
 
-on:
-  push:
-  pull_request:
-  workflow_dispatch:
+on: [push, pull_request, workflow_dispatch]
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    name: Secret Scan & Docker Build
+  security:
+    name: Build, scans et règles de blocage
     runs-on: ubuntu-24.04
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 0 # historique complet pour Gitleaks
+          persist-credentials: false
+      - name: Tests des règles de blocage
+        run: python3 -m unittest -v
+      - name: Installer les outils (version et empreinte vérifiées)
+        run: scripts/install_tools.sh gitleaks trivy syft grype
+      - name: Construire l'image
+        run: docker build --pull -t devis:ci .
+      - name: Scans (secrets, vulnérabilités, SBOM)
+        run: scripts/scan.sh devis:ci
+      - name: Règles de blocage et résumé
+        run: python3 scripts/gate.py
+      - name: Empreintes des preuves
+        if: always()
+        run: |
+          mkdir -p reports && cd reports
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+      - name: Conserver les preuves d'audit
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence-${{ github.run_number }}-${{ github.run_attempt }}
+          path: reports/
+          retention-days: 90
+      - name: Exporter l'image validée
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: docker save -o image.tar devis:ci
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ github.run_attempt }}
+          path: image.tar
+          retention-days: 1
 
-      - name: Gitleaks Secret Scan
-        uses: gitleaks/gitleaks-action@v3
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build Docker image
-        run: docker build -t devis:ci .
+  static-analysis:
+    name: SAST 
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/install_tools.sh hadolint trivy
+      - name: Hadolint (Dockerfile)
+        run: mkdir -p reports && hadolint --no-fail Dockerfile | tee reports/hadolint.txt
+      - name: Trivy config
+        run: trivy config --exit-code 0 . | tee reports/trivy-config.txt
+      - name: Semgrep (code Python)
+        run: |
+          python3 -m venv /tmp/semgrep
+          /tmp/semgrep/bin/pip install -q semgrep==1.190.0
+          /tmp/semgrep/bin/semgrep scan --config p/python --metrics=off --json -o reports/semgrep.json app scripts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: static-${{ github.run_number }}-${{ github.run_attempt }}
+          path: reports/
+          retention-days: 90
