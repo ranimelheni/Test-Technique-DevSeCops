@@ -1,6 +1,9 @@
 name: DevSecOps
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -9,26 +12,50 @@ jobs:
   security:
     name: Build, scans et règles de blocage
     runs-on: ubuntu-24.04
+
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@3d3c42e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          fetch-depth: 0 # historique complet pour Gitleaks
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Configurer Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: requirements.txt
+
+      - name: Installer les dépendances Python
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
       - name: Tests des règles de blocage
-        run: python3 -m unittest -v
-      - name: Installer les outils (version et empreinte vérifiées)
+        run: python -m unittest discover -s tests -v
+
+      - name: Installer les outils de sécurité
         run: scripts/install_tools.sh gitleaks trivy syft grype
+
       - name: Construire l'image
         run: docker build --pull -t devis:ci .
+
       - name: Scans (secrets, vulnérabilités, SBOM)
         run: scripts/scan.sh devis:ci
+
       - name: Règles de blocage et résumé
         run: python3 scripts/gate.py
+
       - name: Empreintes des preuves
         if: always()
         run: |
-          mkdir -p reports && cd reports
-          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+          mkdir -p reports
+          cd reports
+          find . -type f ! -name SHA256SUMS -print0 \
+            | sort -z \
+            | xargs -0 -r sha256sum > SHA256SUMS
+
       - name: Conserver les preuves d'audit
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -36,10 +63,14 @@ jobs:
           name: evidence-${{ github.run_number }}-${{ github.run_attempt }}
           path: reports/
           retention-days: 90
+
+      # Export de l'image
       - name: Exporter l'image validée
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: docker save -o image.tar devis:ci
-      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+
+      - name: Conserver l'image Docker
+        if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ github.run_attempt }}
@@ -47,24 +78,42 @@ jobs:
           retention-days: 1
 
   static-analysis:
-    name: SAST 
+    name: SAST
     runs-on: ubuntu-24.04
+
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@3d3c42e030ddbb5b0abf93d22962f4752f3646cd9 
         with:
           persist-credentials: false
-      - run: scripts/install_tools.sh hadolint trivy
+
+      - name: Installer les outils
+        run: scripts/install_tools.sh hadolint trivy
+
       - name: Hadolint (Dockerfile)
-        run: mkdir -p reports && hadolint --no-fail Dockerfile | tee reports/hadolint.txt
+        run: |
+          mkdir -p reports
+          hadolint --no-fail Dockerfile | tee reports/hadolint.txt
+
       - name: Trivy config
-        run: trivy config --exit-code 0 . | tee reports/trivy-config.txt
+        run: |
+          trivy config --exit-code 0 . | tee reports/trivy-config.txt
+
       - name: Semgrep (code Python)
         run: |
+          mkdir -p reports
           python3 -m venv /tmp/semgrep
           /tmp/semgrep/bin/pip install -q semgrep==1.190.0
-          /tmp/semgrep/bin/semgrep scan --config p/python --metrics=off --json -o reports/semgrep.json app scripts
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          /tmp/semgrep/bin/semgrep scan \
+            --config p/python \
+            --metrics=off \
+            --json \
+            -o reports/semgrep.json \
+            app scripts
+
+      - name: Conserver les rapports SAST
         if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: static-${{ github.run_number }}-${{ github.run_attempt }}
           path: reports/
