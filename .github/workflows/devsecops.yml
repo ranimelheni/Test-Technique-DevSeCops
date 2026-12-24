@@ -63,7 +63,6 @@ jobs:
           path: reports/
           retention-days: 90
 
-      # Export de l'image
       - name: Exporter l'image validée
         if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: docker save -o image.tar devis:ci
@@ -112,8 +111,43 @@ jobs:
 
       - name: Conserver les rapports SAST
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 
         with:
           name: static-${{ github.run_number }}-${{ github.run_attempt }}
           path: reports/
           retention-days: 90
+  publish:
+    name: Publier et signer l'image
+    needs: security
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write 
+      id-token: write 
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 
+        with:
+          name: image-${{ github.run_attempt }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 
+        with:
+          name: evidence-${{ github.run_number }}-${{ github.run_attempt }}
+          path: reports
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab 
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push, signature et attestation du SBOM
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker load -i image.tar
+          docker tag devis:ci "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:$GITHUB_SHA"
+          REF=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$GITHUB_SHA")
+          cosign sign --yes "$REF"
+          cosign attest --yes --type cyclonedx --predicate reports/sbom.cdx.json "$REF"
+          cosign verify "$REF" \
+          --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+          --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF"
+          echo "Image signée : \`$REF\`" >> "$GITHUB_STEP_SUMMARY"
