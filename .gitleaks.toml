@@ -1,0 +1,10 @@
+title = "Regles Gitleaks du projet"
+
+[extend]
+useDefault = true  
+
+[[rules]]
+id = "devis-api-key"
+description = "Cle API interne de l'application de devis"
+regex = '''devis_live_[A-Za-z0-9]{32}'''
+keywords = ["devis_live_"]
