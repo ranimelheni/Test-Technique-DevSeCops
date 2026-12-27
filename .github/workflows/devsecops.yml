@@ -151,3 +151,40 @@ jobs:
           --certificate-oidc-issuer https://token.actions.githubusercontent.com \
           --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF"
           echo "Image signée : \`$REF\`" >> "$GITHUB_STEP_SUMMARY"
+
+  kubernetes:
+    name: Déploiement kind + Kyverno
+    needs: security
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 
+        with:
+          name: image-${{ github.run_attempt }}
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 
+        with:
+          cluster_name: devis
+      - name: Installer Kyverno
+        run: |
+          kubectl create -f https://github.com/kyverno/kyverno/releases/download/v1.20.0/install.yaml
+          kubectl -n kyverno wait --for=condition=Available deployment --all --timeout=300s
+          kubectl apply -f k8s/policy-nonroot.yaml
+      - name: Vérifier qu'un conteneur root est refusé
+        run: |
+          for i in $(seq 1 30); do
+            if ! out=$(kubectl apply --dry-run=server -f k8s/bad-pod.yaml 2>&1) && grep -q require-non-root <<<"$out"; then
+              echo "$out"; exit 0
+            fi
+            sleep 5
+          done
+          echo "La politique n'a pas refusé le pod root" >&2; exit 1
+      - name: Déployer l'application
+        run: |
+          docker load -i image.tar
+          kind load docker-image devis:ci --name devis
+          kubectl apply -f k8s/deployment.yaml
+          kubectl rollout status deployment/devis --timeout=180s
+
