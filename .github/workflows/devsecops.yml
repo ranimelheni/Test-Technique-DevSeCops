@@ -187,4 +187,34 @@ jobs:
           kind load docker-image devis:ci --name devis
           kubectl apply -f k8s/deployment.yaml
           kubectl rollout status deployment/devis --timeout=180s
+  archive:
+    name: Archivage S3 des preuves
+    needs: security
+    if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.S3_BUCKET != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 
+        with:
+          name: evidence-${{ github.run_number }}-${{ github.run_attempt }}
+          path: reports
+      - if: vars.AWS_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: eu-central-1
+      - name: Vérifier les empreintes et envoyer
+        env:
+          BUCKET: ${{ vars.S3_BUCKET }}
+          ENDPOINT: ${{ vars.S3_ENDPOINT }}
+          KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          KEY_SECRET: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+        run: |
+          (cd reports && sha256sum -c SHA256SUMS)
+          if [ -n "$KEY_ID" ]; then
+            export AWS_ACCESS_KEY_ID="$KEY_ID" AWS_SECRET_ACCESS_KEY="$KEY_SECRET" AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-eu-central-1}"
+          fi
+          if [ -n "$ENDPOINT" ]; then export AWS_ENDPOINT_URL="$ENDPOINT"; fi
+          aws s3 cp reports "s3://$BUCKET/$GITHUB_REPOSITORY/$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT/" --recursive
 
