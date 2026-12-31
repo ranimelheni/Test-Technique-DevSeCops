@@ -217,4 +217,29 @@ jobs:
           fi
           if [ -n "$ENDPOINT" ]; then export AWS_ENDPOINT_URL="$ENDPOINT"; fi
           aws s3 cp reports "s3://$BUCKET/$GITHUB_REPOSITORY/$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT/" --recursive
+  dashboard:
+    name: Tableau de bord (GitHub Pages)
+    needs: security
+    if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.ENABLE_PAGES == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 
+        with:
+          persist-credentials: false
+      - run: python3 scripts/dashboard.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf 
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 
 
