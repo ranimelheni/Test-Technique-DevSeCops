@@ -170,8 +170,48 @@ jobs:
       - name: Installer Kyverno
         run: |
           kubectl create -f https://github.com/kyverno/kyverno/releases/download/v1.20.0/install.yaml
-          kubectl -n kyverno wait --for=condition=Available deployment --all --timeout=300s
-          kubectl apply -f k8s/policy-nonroot.yaml
+
+          echo "Waiting for Kyverno deployments..."
+          kubectl -n kyverno wait \
+            --for=condition=Available deployment \
+            --all \
+            --timeout=300s
+
+          echo "Waiting for Kyverno admission webhook endpoints..."
+
+          for i in $(seq 1 60); do
+            ENDPOINTS=$(kubectl -n kyverno get endpoints kyverno-svc \
+              -o jsonpath='{.subsets[*].addresses[*].ip}')
+
+            if [ -n "$ENDPOINTS" ]; then
+              echo "Kyverno webhook endpoints ready: $ENDPOINTS"
+              break
+            fi
+
+            if [ "$i" -eq 60 ]; then
+              echo "Kyverno webhook endpoints not ready"
+              kubectl -n kyverno get pods -o wide
+              kubectl -n kyverno get endpoints kyverno-svc
+              exit 1
+            fi
+
+            sleep 5
+          done
+
+          echo "Applying Kyverno policy..."
+
+          for i in $(seq 1 12); do
+            if kubectl apply -f k8s/policy-nonroot.yaml; then
+              echo "Kyverno policy successfully applied"
+              exit 0
+            fi
+
+            echo "Retry $i/12..."
+            sleep 5
+          done
+
+          echo "Failed to apply Kyverno policy"
+          exit 1
       - name: Vérifier qu'un conteneur root est refusé
         run: |
           for i in $(seq 1 30); do
